@@ -1,0 +1,24 @@
+Requirement already satisfied: transformers in c:\users\nagar\invoice-extraction-backend\venv\lib\site-packages (4.35.0)
+Collecting filelock (from transformers)
+  Using cached filelock-3.20.1-py3-none-any.whl.metadata (2.1 kB)
+Collecting huggingface-hub<1.0,>=0.16.4 (from transformers)
+  Using cached huggingface_hub-0.36.0-py3-none-any.whl.metadata (14 kB)
+Requirement already satisfied: numpy>=1.17 in c:\users\nagar\invoice-extraction-backend\venv\lib\site-packages (from transformers) (1.26.4)
+Collecting packaging>=20.0 (from transformers)
+  Using cached packaging-25.0-py3-none-any.whl.metadata (3.3 kB)
+Collecting pyyaml>=5.1 (from transformers)
+  Using cached pyyaml-6.0.3-cp312-cp312-win_amd64.whl.metadata (2.4 kB)
+Collecting regex!=2019.12.17 (from transformers)
+  Using cached regex-2025.11.3-cp312-cp312-win_amd64.whl.metadata (41 kB)
+Collecting requests (from transformers)
+  Using cached requests-2.32.5-py3-none-any.whl.metadata (4.9 kB)
+Collecting tokenizers<0.15,>=0.14 (from transformers)
+  Using cached tokenizers-0.14.1.tar.gz (317 kB)
+  Installing build dependencies: started
+  Installing build dependencies: finished with status 'done'
+  Getting requirements to build wheel: started
+  Getting requirements to build wheel: finished with status 'done'
+  Installing backend dependencies: started
+  Installing backend dependencies: finished with status 'done'
+  Preparing metadata (pyproject.toml): started
+  Preparing metadata (pyproject.toml): finished with status 'error'
