@@ -89,6 +89,61 @@ Template learning loop:
 4) Next invoice -> template voter/apply_template -> higher confidence
 ```
 
+Additional architecture diagrams:
+
+Service and data topology:
+```
+               +------------------------------+
+               |          Client UI           |
+               +--------------+---------------+
+                              |
+                              v
+               +--------------+---------------+
+               |          FastAPI API         |
+               |  /api/v1/invoices/* endpoints|
+               +--------------+---------------+
+                              |
+          +-------------------+--------------------+
+          |                                        |
+          v                                        v
++---------------------+                 +---------------------+
+|  StorageService     |                 |   Postgres DB       |
+|  uploads/{id}/      |                 | invoices/vendors/   |
+|  saved files        |                 | corrections tables  |
++---------------------+                 +---------------------+
+          |
+          v
++---------------------+     +---------------------+     +---------------------+
+| DocumentProcessor   | --> | QuadrupleHybridSvc  | --> | ValidationService   |
+| PDF->images, CSV    |     | Docling/Impira/     |     | heuristics + cross  |
+| Excel parsing       |     | LayoutLM/Donut      |     | field checks        |
++---------------------+     +---------------------+     +---------------------+
+                                                           |
+                                                           v
+                                            +------------------------------+
+                                            | VendorService + TemplateSvc  |
+                                            | template voter + apply       |
+                                            +------------------------------+
+```
+
+Data flow (what gets written where):
+```
+Upload file
+  |
+  +-- uploads/{upload_id}/{filename} (disk)
+  |
+  +-- invoices row (DB):
+      - status: UPLOADED -> PROCESSING -> EXTRACTED/FAILED
+      - extracted_data, field_confidences, overall_confidence
+      - raw_ocr_text, validation_metadata, ocr_tokens (optional)
+  |
+  +-- vendors row (DB):
+      - fingerprint, template_data, stats
+  |
+  +-- corrections rows (DB):
+      - one row per corrected field (with bbox/page when available)
+```
+
 ## Supported files and formats
 
 Accepted input types (validator rules live in app/utils/validators.py):
