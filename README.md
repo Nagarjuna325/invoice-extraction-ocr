@@ -144,6 +144,314 @@ Upload file
       - one row per corrected field (with bbox/page when available)
 ```
 
+OCR matrix internals (deep view):
+```
+Pre-OCR Pipeline (optional)
+  |
+  +-- base image (possibly scaled/deskewed)
+  |
+  +-- Variants (PRE_OCR_GENERATE_VARIANTS):
+  |     v1_gray              -> grayscale
+  |     v2_clahe             -> contrast-enhanced
+  |     v3_binarized         -> adaptive threshold
+  |     v4_superres_clahe    -> upscaled + CLAHE
+  |
+  +-- OCR Matrix (ENABLE_OCR_MATRIX):
+        |
+        +-- PaddleOCR (if OCR_MATRIX_ENABLE_PADDLE):
+        |     - run on v1_gray, v2_clahe, v4_superres_clahe
+        |     - yields tokens + raw text per variant
+        |
+        +-- Tesseract (if OCR_MATRIX_ENABLE_TESSERACT):
+        |     - run on v3_binarized
+        |     - yields tokens + raw text
+        |
+        +-- TrOCR (if OCR_MATRIX_ENABLE_TROCR):
+        |     - run on v1_gray
+        |     - yields raw text (no token boxes)
+        |
+        +-- OcrMatrixResult:
+              outputs: {engine_variant: OcrOutput(text, tokens)}
+              raw_texts: {engine_variant: text}
+              tokens: {engine_variant: [OcrToken]}
+  |
+  +-- OCR Fusion (ENABLE_OCR_FUSION):
+        |
+        +-- label matcher (rule/semantic)
+        +-- field candidates from tokens/text
+        +-- weighted scoring per engine (OCR_FUSION_WEIGHT_*)
+        +-- fused_fields + confidence + debug
+  |
+  +-- Optional consumers:
+        - IntelligentMerger adds OCR voters
+        - LineItemParser uses tokens for table rows
+        - FooterTotalExtractor uses targeted OCR region
+```
+
+Validation stages (deep view):
+```
+ValidationService.validate_and_correct
+  |
+  +-- Stage 1: Document type detection
+  |     - invoice vs credit_note vs quote
+  |     - uses OCR text + total amount heuristics
+  |
+  +-- Stage 2: Field-level validation
+  |     - invoice_number pattern validation
+  |     - invoice_date parsing + impossible date repair
+  |     - due_date parsing + repair
+  |     - total_amount normalization (US/EU decimal formats)
+  |     - currency inference when missing
+  |     - vendor vs customer heuristics
+  |
+  +-- Stage 3: Advanced heuristics
+  |     - round-number suspicion
+  |     - vendor consistency against known vendor (if provided)
+  |
+  +-- Stage 4: Cross-field validation
+  |     - line_items sum vs total_amount
+  |     - date consistency (invoice_date vs due_date)
+  |     - decimal-format mismatch detection from OCR text
+  |
+  +-- Stage 5: Final scoring + review decision
+        - overall_confidence from field confidences
+        - warnings -> needs_review
+        - corrections recorded in metadata
+```
+
+Validation stages pseudocode (exact paths):
+```
+app/services/validation_service.py::ValidationService.validate_and_correct
+
+def validate_and_correct(extracted_data, field_confidences, line_items, raw_ocr_text, known_vendor, vendor_id):
+    doc_type, doc_conf, doc_reason = heuristics.detect_document_type(...)
+    field_results = _validate_fields_with_heuristics(extracted_data, raw_ocr_text, doc_type)
+    updated_confidences = _adjust_confidences_from_field_validation(field_confidences, field_results.metadata)
+    heuristic_results = _apply_advanced_heuristics(validated_data, updated_confidences, line_items, raw_ocr_text, known_vendor, vendor_id)
+    cross_results = cross_validator.validate_all_cross_fields(validated_data, line_items, known_vendor, vendor_id, raw_ocr_text)
+    apply cross_results.suggested_corrections if any
+    overall_confidence = _calculate_overall_confidence(updated_confidences, warnings)
+    needs_review = _determine_needs_review(warnings, overall_confidence, corrections_applied, doc_type)
+    return validated_data, updated_confidences, warnings, corrections_applied, metadata, needs_review
+```
+
+Label matching layers (used in OCR fusion):
+```
+LabelMatcher
+  |
+  +-- Rule matching (default):
+  |     - regex label patterns per field
+  |     - negative-term suppression (e.g., "subtotal" for total)
+  |
+  +-- Semantic matching (optional):
+        - sentence-transformers embeddings
+        - cosine similarity vs label synonyms
+        - enabled with ENABLE_LABEL_SEMANTIC_MATCH
+```
+
+OCR fusion pseudocode (exact paths):
+```
+app/services/ocr_fusion_service.py::OcrFusionService.fuse
+
+def fuse(matrix_result):
+    candidates = {}
+    for source_name, output in matrix_result.outputs:
+        weight = _engine_weight(source_name)
+        extracted = _extract_from_output(output, source_name, weight)
+        candidates[field].append(FieldCandidate(value, score, source))
+    for field, items in candidates:
+        best = _pick_best_candidate(field, items)
+        fused_fields[field] = best.value
+    overall_confidence = average(scores) -> clipped 50-95
+    return fused_fields, overall_confidence, debug
+
+app/services/ocr_fusion_service.py::_extract_from_output
+
+if output.tokens:
+    lines = _group_tokens_by_line(tokens)
+    if ENABLE_LABEL_ANCHORED_DATES:
+        anchored_dates = _extract_label_anchored_dates(lines)
+    if ENABLE_LABEL_ANCHORED_DATES_TEXT:
+        anchored_dates_text = _extract_label_anchored_dates_text(output.text)
+    for each FieldSpec:
+        cand = _extract_from_lines(lines, spec)
+    if OCR_FUSION_TOTAL_FALLBACK and "total_amount" missing:
+        cand = _extract_total_fallback(lines)
+else:
+    for each FieldSpec:
+        cand = _extract_from_text(output.text, spec)
+```
+
+Flag to function cross-reference (key toggles)
+
+Pre-OCR and quality:
+- ENABLE_ADVANCED_OCR_PIPELINE -> app/services/pre_ocr_pipeline.py::PreOcrPipeline.preprocess_image
+- PRE_OCR_TARGET_DPI, PRE_OCR_SMALL_FONT_DPI -> PreOcrPipeline._estimate_dpi, _detect_small_font
+- PRE_OCR_ENABLE_DESKEW -> PreOcrPipeline._deskew_image
+- PRE_OCR_GENERATE_VARIANTS -> app/services/ocr_variant_generator.py::OcrVariantGenerator.generate
+- PRE_OCR_VARIANT_SUPERRES_SCALE -> OcrVariantGenerator._build_superres_variant
+
+OCR matrix and fusion:
+- ENABLE_OCR_MATRIX -> app/services/ocr_matrix.py::OcrMatrixRunner.run
+- OCR_MATRIX_ENABLE_PADDLE -> OcrMatrixRunner._run_paddle
+- OCR_MATRIX_ENABLE_TESSERACT -> OcrMatrixRunner._run_tesseract
+- OCR_MATRIX_ENABLE_TROCR -> OcrMatrixRunner._run_trocr
+- ENABLE_OCR_FUSION -> app/services/ocr_fusion_service.py::OcrFusionService.fuse
+- OCR_FUSION_FORCE_FIELDS -> app/services/intelligent_merger.py::_ocr_fusion_force_fields
+- OCR_FUSION_TOTAL_FALLBACK -> OcrFusionService._extract_total_fallback
+- OCR_FUSION_WEIGHT_* -> OcrFusionService._engine_weight
+
+Template learning and corrections:
+- ENABLE_TEMPLATE_VOTER -> app/api/v1/endpoints/upload.py::process_invoice_background
+- TEMPLATE_VOTER_CONFIDENCE -> app/services/intelligent_merger.py::_add_template_voter
+- AUTO_REFRESH_TEMPLATE_FROM_CORRECTIONS -> app/services/template_service.py::update_template_from_corrections
+- AUTO_ANCHOR_CORRECTIONS -> app/api/v1/endpoints/corrections.py::correct_invoice
+- USE_BBOX_OVERRIDE -> app/services/intelligent_merger.py::merge_4way
+
+Line items and totals:
+- ENABLE_LINE_ITEM_PARSER -> app/services/quadruple_hybrid_service.py::extract_invoice
+- ENABLE_AMOUNT_COLUMN_REOCR -> app/services/line_item_parser.py::_reocr_amount_column
+- ENABLE_SUPERRES_CROPS -> app/services/line_item_parser.py::_superres_crop
+- ENABLE_FOOTER_TOTAL_EXTRACT -> app/services/footer_total_extractor.py::extract
+- TOTAL_PREFER_FOOTER, TOTAL_FOOTER_MIN_CONF -> app/services/intelligent_merger.py::_prefer_ocr_fused
+
+OCR text/token storage:
+- STORE_OCR_TOKENS -> app/services/quadruple_hybrid_service.py::_build_ocr_tokens
+- STORE_OCR_TEXTS -> app/services/quadruple_hybrid_service.py::extract_invoice
+
+Label matching:
+- LABEL_MATCH_MODE, ENABLE_LABEL_SEMANTIC_MATCH -> app/utils/label_matcher.py::LabelMatcher.match_line
+- LABEL_MATCH_MIN_SCORE -> LabelMatcher._semantic_match
+- LABEL_MATCH_DEBUG -> LabelMatcher._log_label_matches
+- ENABLE_LABEL_ANCHORED_DATES -> app/services/ocr_fusion_service.py::_extract_label_anchored_dates
+- ENABLE_LABEL_ANCHORED_DATES_TEXT -> app/services/ocr_fusion_service.py::_extract_label_anchored_dates_text
+
+Consensus merger (deep view):
+```
+IntelligentMerger.merge_4way
+  |
+  +-- Inputs:
+  |     docling_result, impira_result, layoutlm_result, donut_result
+  |     optional OCR voters (raw OCR text -> field heuristics)
+  |     optional OCR fusion fields
+  |     optional template voter fields
+  |
+  +-- Build model_results:
+  |     - each model -> extracted_data + confidence
+  |     - OCR voters -> extracted_data + fixed confidence
+  |
+  +-- For each field:
+  |     - if USE_BBOX_OVERRIDE and template has bbox value: force template
+  |     - else if OCR fusion override valid: prefer OCR fusion
+  |     - else run consensus voting:
+  |         * normalize values
+  |         * count votes + weighted confidences
+  |         * tie-break (Docling priority, then weighted score)
+  |         * agreement level (unanimous/strong/moderate/weak/conflict)
+  |         * calibrated confidence
+  |
+  +-- Output:
+        merged extracted_data
+        field_confidences
+        voting_details (all values + selection)
+        overall_confidence (avg)
+```
+
+Consensus merger pseudocode (exact paths):
+```
+app/services/intelligent_merger.py::IntelligentMerger.merge_4way
+
+def merge_4way(docling_result, impira_result, layoutlm_result, donut_result,
+               raw_ocr_text="", extra_ocr_texts=None, extra_ocr_fields=None,
+               extra_template_fields=None, template_confidence=85.0):
+    model_results = {
+        "docling": docling_result,
+        "impira": impira_result,
+        "layoutlm": layoutlm_result,
+        "donut": donut_result,
+    }
+    if extra_ocr_texts:
+        _add_ocr_voters(model_results, extra_ocr_texts)
+    if extra_ocr_fields:
+        _add_ocr_field_voter(model_results, extra_ocr_fields)
+    if extra_template_fields:
+        _add_template_voter(model_results, extra_template_fields, template_confidence)
+
+    for field in all_fields(model_results):
+        if USE_BBOX_OVERRIDE and template has value:
+            choose template value (forced)
+            continue
+        if _prefer_ocr_fused(field, model_results, raw_ocr_text):
+            choose OCR fused value
+            continue
+        vote_result = consensus_algorithm.vote_on_field(field, model_results)
+        choose vote_result.consensus_value
+
+    overall_confidence = avg(field_confidences)
+    return merged_data, field_confidences, voting_details, model_outputs, overall_confidence
+```
+
+Template voter flow (deep view):
+```
+Template voter (ENABLE_TEMPLATE_VOTER)
+  |
+  +-- Pre-vendor match:
+  |     - extract vendor from raw extraction
+  |     - match existing vendor (no create)
+  |
+  +-- Template refresh (AUTO_REFRESH_TEMPLATE_FROM_CORRECTIONS):
+  |     - rebuild template from corrections table
+  |
+  +-- build_template_voter_fields:
+  |     - for each field, pick example value
+  |     - if bbox + image path: re-OCR anchored region
+  |
+  +-- Merge with template voter:
+  |     - IntelligentMerger.merge_4way with extra_template_fields
+  |     - TEMPLATE_VOTER_CONFIDENCE applied to template votes
+  |
+  +-- After validation:
+        - apply_template (bbox re-OCR or corruption detection)
+        - boost confidence or flag for review
+```
+
+Template voter pseudocode (exact paths):
+```
+app/api/v1/endpoints/upload.py::process_invoice_background
+
+if settings.ENABLE_TEMPLATE_VOTER:
+    template_vendor_info = vendor_service.extract_vendor_info(extracted_data, field_confidences)
+    pre_vendor = vendor_service.match_vendor(db, template_vendor_info)
+    if pre_vendor and pre_vendor.has_template and result.get("model_results_raw"):
+        if settings.AUTO_REFRESH_TEMPLATE_FROM_CORRECTIONS:
+            template_service.update_template_from_corrections(db, pre_vendor.id)
+        template_fields = template_service.build_template_voter_fields(
+            pre_vendor.template_data,
+            image_path=template_image_path,
+        )
+        merged = intelligent_merger.merge_4way(
+            docling_result=mr.get("docling", {}),
+            impira_result=mr.get("impira", {}),
+            layoutlm_result=mr.get("layoutlm", {}),
+            donut_result=mr.get("donut", {}),
+            raw_ocr_text=mr.get("extra_ocr_texts", {}).get("ocr_rapid", ""),
+            extra_ocr_texts=mr.get("extra_ocr_texts", {}),
+            extra_template_fields=template_fields,
+            template_confidence=settings.TEMPLATE_VOTER_CONFIDENCE,
+        )
+        extracted_data = merged["extracted_data"]
+        field_confidences = merged["field_confidences"]
+
+app/services/template_service.py::build_template_voter_fields
+
+for each field in template_data.field_patterns:
+    if bbox + image_path:
+        candidate = _extract_field_from_bbox(field, pattern, image_path)
+    else:
+        candidate = first example value
+    add candidate to voter_fields
+```
+
 ## Supported files and formats
 
 Accepted input types (validator rules live in app/utils/validators.py):
