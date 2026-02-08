@@ -913,6 +913,52 @@ Model artifacts (Hugging Face):
 - microsoft/trocr-base-printed - OCR matrix text extraction
 - all-MiniLM-L6-v2 - label embedding model for semantic matching
 
+## Research papers and references
+
+This section maps the models, methods, and OCR techniques used in this repository to their primary papers.
+
+Core document extraction and OCR models used in code:
+- Docling (used by `app/services/docling_service.py`): Docling Technical Report
+  - https://arxiv.org/abs/2408.09869
+- DocLayNet (layout model family used by Docling): DocLayNet: A Large Human-Annotated Dataset for Document-Layout Analysis
+  - https://arxiv.org/abs/2206.01062
+- TableFormer (table-structure model family used by Docling): TableFormer: Table Structure Understanding with Transformers
+  - https://arxiv.org/abs/2203.01017
+- LayoutLMv3 (used by `microsoft/layoutlmv3-base`): LayoutLMv3: Pre-training for Document AI with Unified Text and Image Masking
+  - https://arxiv.org/abs/2204.08387
+- Impira LayoutLM document QA checkpoint (`impira/layoutlm-document-qa`):
+  - Model card: https://huggingface.co/impira/layoutlm-document-qa
+  - Base paper (LayoutLM): LayoutLM: Pre-training of Text and Layout for Document Image Understanding
+  - https://arxiv.org/abs/1912.13318
+- Donut (used by `naver-clova-ix/donut-base-finetuned-cord-v2`): OCR-free Document Understanding Transformer
+  - https://arxiv.org/abs/2111.15664
+- TrOCR (used by `microsoft/trocr-base-printed`): TrOCR: Transformer-based Optical Character Recognition with Pre-trained Models
+  - https://arxiv.org/abs/2109.10282
+- PaddleOCR/PP-OCR (used in OCR matrix): PP-OCR: A Practical Ultra Lightweight OCR System
+  - https://arxiv.org/abs/2009.09941
+- Tesseract OCR (used via `pytesseract`): An Overview of the Tesseract OCR Engine
+  - https://research.google/pubs/an-overview-of-the-tesseract-ocr-engine/
+
+Semantic label matching embeddings:
+- Sentence-BERT (used by `sentence-transformers` style embedding flow): Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks
+  - https://arxiv.org/abs/1908.10084
+- MiniLM (base family behind `all-MiniLM-L6-v2`): MiniLM: Deep Self-Attention Distillation for Task-Agnostic Compression of Pre-Trained Transformers
+  - https://www.microsoft.com/en-us/research/publication/minilm-deep-self-attention-distillation-for-task-agnostic-compression-of-pre-trained-transformers/
+- MiniLMv2 (related distillation line): MiniLMv2: Multi-Head Self-Attention Relation Distillation for Compressing Pretrained Transformers
+  - https://aclanthology.org/2021.findings-acl.188/
+
+Image preprocessing techniques used in advanced OCR path:
+- Otsu thresholding (used via OpenCV thresholding in pre-OCR and footer extraction):
+  - N. Otsu, "A Threshold Selection Method from Gray-Level Histograms" (1979)
+  - https://doi.org/10.1109/TSMC.1979.4310076
+- CLAHE (used via OpenCV `createCLAHE`):
+  - K. Zuiderveld, "Contrast Limited Adaptive Histogram Equalization" (1994)
+  - https://doi.org/10.1016/B978-0-12-336156-1.50061-6
+
+Notes:
+- `rapidocr` is used as an OCR runtime fallback in this project; it is primarily an implementation or project dependency rather than a single canonical research paper.
+- `consensus_voting`, template voter logic, OCR fusion rules, and line-item heuristics in this repository are custom engineering logic built on top of the above published methods.
+
 ## Tradeoffs and design choices
 
 - Quadruple hybrid accuracy vs latency: running Docling + 3 models improves recall but increases CPU/GPU time and memory usage.
